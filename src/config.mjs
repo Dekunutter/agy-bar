@@ -8,6 +8,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   barStyle: 'dither', // 'dither' | 'smooth' | 'shade' | 'solid'
   noColor: false,
   showTokens: true,
+  showWindowTokens: false,
   showPace: true,
   showPaceMarker: true,
   ditherBars: true,
@@ -79,6 +80,9 @@ export function loadConfig(overrides = {}, env = process.env) {
   if (env.AGY_BAR_NO_FALLBACK === '1' || env.AGY_BAR_NO_FALLBACK === 'true') {
     envConfig.fallbackUsageCmd = false;
   }
+  if (env.AGY_BAR_WINDOW_TOKENS === '1' || env.AGY_BAR_WINDOW_TOKENS === 'true') {
+    envConfig.showWindowTokens = true;
+  }
 
   const merged = {
     ...DEFAULT_CONFIG,
@@ -104,6 +108,7 @@ export function loadConfig(overrides = {}, env = process.env) {
     barStyle,
     noColor: Boolean(merged.noColor),
     showTokens: merged.showTokens !== false,
+    showWindowTokens: Boolean(merged.showWindowTokens),
     showPace: merged.showPace !== false,
     showPaceMarker: merged.showPaceMarker !== false,
     ditherBars: barStyle !== 'solid',

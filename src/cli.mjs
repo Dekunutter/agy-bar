@@ -13,6 +13,7 @@ import { getConfigPath, loadConfig, normalizeBarStyle, normalizeLayout } from '.
 import { renderStatusLine } from './format.mjs';
 import { normalizeQuotaMap, selectFiveHourBucket } from './quota.mjs';
 import { getAgySettingsPath, installStatusLine, readAgySettings, uninstallStatusLine } from './settings.mjs';
+import { updateWindowTokens } from './window-tokens.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,6 +28,8 @@ function parseArgs(argv) {
     else if (arg === '--remaining') flags.mode = 'remaining';
     else if (arg === '--used') flags.mode = 'used';
     else if (arg === '--no-tokens') flags.showTokens = false;
+    else if (arg === '--window-tokens') flags.showWindowTokens = true;
+    else if (arg === '--no-window-tokens') flags.showWindowTokens = false;
     else if (arg === '--no-pace') flags.showPace = false;
     else if (arg === '--no-pace-marker') flags.showPaceMarker = false;
     else if (arg === '--no-dither') flags.ditherBars = false;
@@ -142,6 +145,8 @@ function buildInstallCommand(baseCmd, flags) {
   if (flags.barStyle) parts.push('--bar-style', flags.barStyle);
   if (flags.noColor) parts.push('--no-color');
   if (flags.showTokens === false) parts.push('--no-tokens');
+  if (flags.showWindowTokens === true) parts.push('--window-tokens');
+  if (flags.showWindowTokens === false) parts.push('--no-window-tokens');
   if (flags.showPace === false) parts.push('--no-pace');
   if (flags.showPaceMarker === false) parts.push('--no-pace-marker');
   if (flags.ditherBars === false) parts.push('--no-dither');
@@ -167,6 +172,8 @@ Display options:
   --bar-style <dither|smooth|shade|solid>
                                  Progress bar leading-edge style (default: dither)
   --no-tokens                    Hide context token count on wide terminals
+  --window-tokens                Show total tokens used in the current 5h usage window
+  --no-window-tokens             Hide 5h usage window token count (default)
   --no-pace                      Hide pace marker and burn-rate indicator
   --no-pace-marker               Hide the vertical pace marker inside the 5h bar
   --no-dither                    Shorthand for --bar-style solid
@@ -208,6 +215,7 @@ function runDemoPreview(config, widthOverride) {
         quota: {
           'gemini-5h': { remaining_fraction: 0.84, reset_in_seconds: 5700 },
         },
+        window_tokens: 420000,
       },
     },
     {
@@ -220,6 +228,7 @@ function runDemoPreview(config, widthOverride) {
         quota: {
           'gemini-5h': { remaining_fraction: 0.56, reset_in_seconds: 9900 },
         },
+        window_tokens: 1150000,
       },
     },
     {
@@ -232,6 +241,7 @@ function runDemoPreview(config, widthOverride) {
         quota: {
           'gemini-5h': { remaining_fraction: 0.38, reset_in_seconds: 12600 },
         },
+        window_tokens: 1840000,
       },
     },
     {
@@ -244,6 +254,7 @@ function runDemoPreview(config, widthOverride) {
         quota: {
           'gemini-5h': { remaining_fraction: 0.11, reset_in_seconds: 7200 },
         },
+        window_tokens: 3400000,
       },
     },
     {
@@ -257,6 +268,7 @@ function runDemoPreview(config, widthOverride) {
           'gemini-5h': { remaining_fraction: 0.84, reset_in_seconds: 5700 },
           '3p-5h': { remaining_fraction: 0.72, reset_in_seconds: 10800 },
         },
+        window_tokens: 680000,
       },
     },
     {
@@ -376,26 +388,30 @@ async function handleStdinRender(config, flags) {
     }
   }
 
+  const stdinQuota = normalizeQuotaMap(payload);
+  let selection = selectFiveHourBucket(stdinQuota, payload?.model);
   let fallbackQuota = null;
-  if (config.fallbackUsageCmd) {
-    const stdinQuota = normalizeQuotaMap(payload);
-    const hasFiveHour = selectFiveHourBucket(stdinQuota, payload?.model) !== null;
-    if (!hasFiveHour) {
-      const cached = readQuotaCache({
-        ttlSeconds: config.cacheTtlSeconds,
-        maxStaleSeconds: config.cacheMaxStaleSeconds,
-        failureBackoffSeconds: config.failureBackoffSeconds,
-      });
-      fallbackQuota = cached.quota;
-      if (cached.stale) {
-        triggerBackgroundRefresh(BIN_SCRIPT_PATH);
-      }
+  if (!selection && config.fallbackUsageCmd) {
+    const cached = readQuotaCache({
+      ttlSeconds: config.cacheTtlSeconds,
+      maxStaleSeconds: config.cacheMaxStaleSeconds,
+      failureBackoffSeconds: config.failureBackoffSeconds,
+    });
+    fallbackQuota = cached.quota;
+    if (fallbackQuota) {
+      selection = selectFiveHourBucket(normalizeQuotaMap(fallbackQuota), payload?.model);
+    }
+    if (cached.stale) {
+      triggerBackgroundRefresh(BIN_SCRIPT_PATH);
     }
   }
+
+  const windowTokens = config.showWindowTokens ? updateWindowTokens(payload, selection) : null;
 
   const line = renderStatusLine(payload, {
     config,
     fallbackQuota,
+    windowTokens,
     widthOverride: Number.isFinite(flags.width) ? flags.width : null,
   });
   process.stdout.write(`${line}\n`);
@@ -426,6 +442,7 @@ export async function runCli(argv) {
     barStyle: flags.barStyle,
     noColor: flags.noColor,
     showTokens: flags.showTokens,
+    showWindowTokens: flags.showWindowTokens,
     showPace: flags.showPace,
     showPaceMarker: flags.showPaceMarker,
     ditherBars: flags.ditherBars,

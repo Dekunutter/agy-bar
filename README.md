@@ -66,6 +66,7 @@ CLI flags (can also be passed to `agy-bar install`):
   - `shade` — Unicode shade blocks (`▒▓`)
   - `solid` — whole-cell blocks only (`█░`)
 - `--no-tokens` — hide context token count
+- `--window-tokens` — show cumulative tokens used across local `agy` sessions in the current 5h usage window (tracked in `~/.cache/agy-bar/window-tokens.json`; off by default)
 - `--no-pace` — hide pace pip and burn-rate indicator
 - `--no-pace-marker` — hide the `┆`/`┃` pace marker inside the 5h bar (keeps text pace indicator)
 - `--no-dither` — shorthand for `--bar-style solid`
@@ -81,6 +82,7 @@ Optional config file at `~/.config/agy-bar/config.json`:
   "layout": "usage-left",
   "barStyle": "dither",
   "showTokens": true,
+  "showWindowTokens": false,
   "showPace": true,
   "showPaceMarker": true,
   "showMode": true,

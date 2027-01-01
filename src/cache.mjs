@@ -21,7 +21,7 @@ function getLockFilePath(env = process.env) {
   return path.join(getCacheDir(env), 'refresh.lock');
 }
 
-function atomicWriteJson(filePath, payload) {
+export function atomicWriteJson(filePath, payload) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const rand = crypto.randomBytes(6).toString('hex');

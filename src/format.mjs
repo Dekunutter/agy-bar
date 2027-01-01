@@ -419,8 +419,10 @@ function buildSessionSegment({ model, effort, mode, showMode, compact, order, st
 function buildUsageSegment({
   ctx,
   metrics,
+  windowTokens,
   quotaMode,
   showTokens,
+  showWindowTokens,
   showPace,
   showPaceMarker,
   barStyle,
@@ -461,6 +463,13 @@ function buildUsageSegment({
     }
     parts.push(style(qColor + (metrics.usedPercent >= 80 ? ANSI.bold : ''), `${displayPct}${pctSuffix}`));
 
+    if (showWindowTokens && showTokens && windowTokens) {
+      const formattedWindowTokens = formatTokens(windowTokens);
+      if (formattedWindowTokens) {
+        parts.push(style(ANSI.dim, `(${formattedWindowTokens})`));
+      }
+    }
+
     const resetStr = formatDuration(metrics.resetInSeconds);
     if (resetStr) {
       parts.push(style(ANSI.dim, `↺${resetStr}`));
@@ -489,6 +498,7 @@ export function renderStatusLine(payload, options = {}) {
   const {
     config = {},
     fallbackQuota = null,
+    windowTokens = null,
     nowMs = Date.now(),
     widthOverride = null,
   } = options;
@@ -498,6 +508,7 @@ export function renderStatusLine(payload, options = {}) {
   const layout = normalizeLayout(config.layout) || 'usage-left';
   const isUsageLeft = layout === 'usage-left';
   const showTokens = config.showTokens !== false;
+  const showWindowTokens = Boolean(config.showWindowTokens);
   const showPace = config.showPace !== false;
   const showPaceMarker = config.showPaceMarker !== false;
   const barStyle =
@@ -520,6 +531,12 @@ export function renderStatusLine(payload, options = {}) {
     selection = selectFiveHourBucket(normalizeQuotaMap(fallbackQuota), payload?.model);
   }
   const metrics = selection ? computeFiveHourMetrics(selection, nowMs) : null;
+  const resolvedWindowTokens =
+    typeof windowTokens === 'number' && Number.isFinite(windowTokens) && windowTokens > 0
+      ? windowTokens
+      : typeof payload?.window_tokens === 'number' && Number.isFinite(payload.window_tokens) && payload.window_tokens > 0
+        ? payload.window_tokens
+        : null;
 
   // Progressive layout tiers: pick the richest layout that fits within targetWidth
   const tiers = [
@@ -553,8 +570,10 @@ export function renderStatusLine(payload, options = {}) {
     const usageText = buildUsageSegment({
       ctx,
       metrics,
+      windowTokens: resolvedWindowTokens,
       quotaMode,
       showTokens: tier.showTokens,
+      showWindowTokens,
       showPace: tier.showPace,
       showPaceMarker,
       barStyle,

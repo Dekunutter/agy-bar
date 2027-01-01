@@ -152,3 +152,41 @@ test('CLI preview --demo renders all states cleanly', () => {
   assert.match(out, /3rd-party model/);
   assert.match(out, /Narrow terminal/);
 });
+
+test('CLI --window-tokens accumulates and displays 5h usage window token count across sessions', () => {
+  const tmpCache = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-bar-win-cli-'));
+  try {
+    const env = { ...process.env, XDG_CACHE_HOME: tmpCache, AGY_BAR_NO_FALLBACK: '1' };
+    const resetTime = new Date(Date.now() + 3 * 3600 * 1000).toISOString();
+
+    const first = spawnSync(process.execPath, [BIN, '--no-color', '--window-tokens'], {
+      input: JSON.stringify({
+        conversation_id: 'sess-1',
+        model: { display_name: 'Gemini Neon (High)' },
+        context_window: { used_percentage: 20, total_input_tokens: 350_000, total_output_tokens: 50_000 },
+        quota: { 'gemini-5h': { remaining_fraction: 0.8, reset_time: resetTime } },
+        terminal_width: 115,
+      }),
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(first.status, 0);
+    assert.match(first.stdout, /5h ██░░┆░░░░░ 20% \(400k\)/);
+
+    const second = spawnSync(process.execPath, [BIN, '--no-color', '--window-tokens'], {
+      input: JSON.stringify({
+        conversation_id: 'sess-2',
+        model: { display_name: 'Gemini Neon (High)' },
+        context_window: { used_percentage: 30, total_input_tokens: 800_000, total_output_tokens: 100_000 },
+        quota: { 'gemini-5h': { remaining_fraction: 0.65, reset_time: resetTime } },
+        terminal_width: 115,
+      }),
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(second.status, 0);
+    assert.match(second.stdout, /5h ███⡗┆░░░░░ 35% \(1\.3M\)/);
+  } finally {
+    fs.rmSync(tmpCache, { recursive: true, force: true });
+  }
+});
