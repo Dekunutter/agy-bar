@@ -13,7 +13,7 @@ import {
 } from '../src/cache.mjs';
 import { resolveInstalledCommand, shellQuote } from '../src/cli.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { renderStatusLine, sanitizeText } from '../src/format.mjs';
+import { formatEffort, formatMode, renderStatusLine, sanitizeText, visibleWidth } from '../src/format.mjs';
 import { normalizeQuotaMap, selectFiveHourBucket } from '../src/quota.mjs';
 import { installStatusLine } from '../src/settings.mjs';
 
@@ -39,7 +39,7 @@ test('sanitizeText and renderStatusLine strip ANSI/OSC escapes and control chars
   assert.equal(rendered.includes('\x07'), false);
   assert.equal(rendered.includes('\n'), false);
   assert.equal(rendered.includes('\r'), false);
-  assert.match(rendered, /^Neon │ high │ custom mode\s{2,}ctx/);
+  assert.match(rendered, /^ctx .*\s{2,}custom mode │ Neon │ high$/);
 });
 
 test('shellQuote and resolveInstalledCommand safely quote fallback paths with spaces and metacharacters', () => {
@@ -62,8 +62,11 @@ test('shellQuote and resolveInstalledCommand safely quote fallback paths with sp
       platform: 'win32',
       scriptPath: 'C:\\Users\\Jane Doe\\agy-bar\\bin\\agy-bar.mjs',
     }),
-    'node "C:\\\\Users\\\\Jane Doe\\\\agy-bar\\\\bin\\\\agy-bar.mjs"',
+    'node "C:\\Users\\Jane Doe\\agy-bar\\bin\\agy-bar.mjs"',
   );
+  // Windows cmd.exe %VAR% expansion must be broken out of quotes and never allowed unquoted
+  assert.equal(shellQuote('C:\\Users\\%USERNAME%\\bin\\agy-bar.mjs', 'win32'), '"C:\\Users\\"^%"USERNAME"^%"\\bin\\agy-bar.mjs"');
+  assert.equal(shellQuote('\\\\server\\share name\\agy-bar.mjs', 'win32'), '"\\\\server\\share name\\agy-bar.mjs"');
 });
 
 test('acquireRefreshLock is atomic and recovers stale locks cleanly', () => {
@@ -206,4 +209,48 @@ test('normalizeQuotaMap and selectFiveHourBucket ignore non-quota payloads and p
     selectFiveHourBucket({}, { display_name: 'Gemini Neon', quota_bucket: '__proto__' }),
     null,
   );
+});
+
+test('renderStatusLine clamps extreme terminal_width / widthOverride and truncates long custom effort/mode', () => {
+  const hugeWidth = renderStatusLine(
+    {
+      model: { display_name: 'Gemini Neon', effort: 'extremely-long-custom-effort-level-name' },
+      cycle_mode: 'extremely-long-custom-execution-mode-name',
+      context_window: { used_percentage: 20 },
+      terminal_width: 1_000_000_000,
+    },
+    { config: { noColor: true } },
+  );
+  assert.equal(visibleWidth(hugeWidth), 500);
+
+  const hugeOverride = renderStatusLine(
+    { model: { display_name: 'Gemini Neon' }, context_window: { used_percentage: 20 } },
+    { config: { noColor: true }, widthOverride: 999_999_999 },
+  );
+  assert.equal(visibleWidth(hugeOverride), 500);
+
+  assert.equal(formatEffort('extremely-long-custom-effort', true).length, 12);
+  assert.equal(formatMode('extremely-long-custom-mode', true).length, 12);
+});
+
+test('installStatusLine backup replaces symlink atomically without overwriting symlink target', () => {
+  if (process.platform === 'win32') return;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-bar-symlink-'));
+  const settingsPath = path.join(tmpDir, 'settings.json');
+  const victimPath = path.join(tmpDir, 'victim.txt');
+  const backupPath = `${settingsPath}.agy-bar.bak`;
+  try {
+    fs.writeFileSync(settingsPath, JSON.stringify({ theme: 'dark' }), { mode: 0o600 });
+    fs.writeFileSync(victimPath, 'do-not-overwrite', { mode: 0o600 });
+    fs.symlinkSync(victimPath, backupPath);
+
+    installStatusLine('agy-bar', { settingsPath });
+
+    // Victim file must remain untouched, and backupPath is now a regular 0600 file
+    assert.equal(fs.readFileSync(victimPath, 'utf8'), 'do-not-overwrite');
+    assert.equal(fs.lstatSync(backupPath).isSymbolicLink(), false);
+    assert.equal(fs.statSync(backupPath).mode & 0o777, 0o600);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

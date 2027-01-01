@@ -4,9 +4,13 @@ import path from 'node:path';
 
 export const DEFAULT_CONFIG = Object.freeze({
   mode: 'used', // 'used' | 'remaining'
+  layout: 'usage-left', // 'usage-left' (agy default) | 'model-left'
+  barStyle: 'dither', // 'dither' | 'smooth' | 'shade' | 'solid'
   noColor: false,
   showTokens: true,
   showPace: true,
+  showPaceMarker: true,
+  ditherBars: true,
   showMode: true,
   rightMargin: 2,
   contextBarWidth: 8,
@@ -16,6 +20,24 @@ export const DEFAULT_CONFIG = Object.freeze({
   cacheMaxStaleSeconds: 300,
   failureBackoffSeconds: 30,
 });
+
+export function normalizeBarStyle(value) {
+  if (typeof value !== 'string') return null;
+  const key = value.trim().toLowerCase().replace(/[\s_]+/g, '-');
+  if (key === 'dither' || key === 'braille' || key === 'pixel') return 'dither';
+  if (key === 'smooth' || key === 'fractional' || key === 'blocks') return 'smooth';
+  if (key === 'shade' || key === 'fade') return 'shade';
+  if (key === 'solid' || key === 'none' || key === 'off') return 'solid';
+  return null;
+}
+
+export function normalizeLayout(value) {
+  if (typeof value !== 'string') return null;
+  const key = value.trim().toLowerCase().replace(/[\s_]+/g, '-');
+  if (key === 'usage-left' || key === 'agy' || key === 'default') return 'usage-left';
+  if (key === 'model-left' || key === 'usage-right' || key === 'classic') return 'model-left';
+  return null;
+}
 
 function clampInt(value, min, max, fallback) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -46,6 +68,14 @@ export function loadConfig(overrides = {}, env = process.env) {
   if (env.AGY_BAR_MODE === 'used' || env.AGY_BAR_MODE === 'remaining') {
     envConfig.mode = env.AGY_BAR_MODE;
   }
+  const envLayout = normalizeLayout(env.AGY_BAR_LAYOUT);
+  if (envLayout) {
+    envConfig.layout = envLayout;
+  }
+  const envBarStyle = normalizeBarStyle(env.AGY_BAR_STYLE);
+  if (envBarStyle) {
+    envConfig.barStyle = envBarStyle;
+  }
   if (env.AGY_BAR_NO_FALLBACK === '1' || env.AGY_BAR_NO_FALLBACK === 'true') {
     envConfig.fallbackUsageCmd = false;
   }
@@ -57,12 +87,26 @@ export function loadConfig(overrides = {}, env = process.env) {
     ...Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined)),
   };
 
+  const explicitStyle =
+    normalizeBarStyle(overrides.barStyle) ||
+    envConfig.barStyle ||
+    normalizeBarStyle(fileConfig.barStyle);
+  const ditherBars = merged.ditherBars !== false;
+  const barStyle =
+    overrides.ditherBars === false && !overrides.barStyle
+      ? 'solid'
+      : explicitStyle || (ditherBars ? DEFAULT_CONFIG.barStyle : 'solid');
+
   return {
     ...merged,
     mode: merged.mode === 'remaining' ? 'remaining' : 'used',
+    layout: normalizeLayout(merged.layout) || DEFAULT_CONFIG.layout,
+    barStyle,
     noColor: Boolean(merged.noColor),
     showTokens: merged.showTokens !== false,
     showPace: merged.showPace !== false,
+    showPaceMarker: merged.showPaceMarker !== false,
+    ditherBars: barStyle !== 'solid',
     showMode: merged.showMode !== false,
     fallbackUsageCmd: merged.fallbackUsageCmd !== false,
     rightMargin: clampInt(merged.rightMargin, 0, 40, DEFAULT_CONFIG.rightMargin),

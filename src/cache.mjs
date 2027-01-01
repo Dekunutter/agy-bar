@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,9 +24,10 @@ function getLockFilePath(env = process.env) {
 function atomicWriteJson(filePath, payload) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const rand = crypto.randomBytes(6).toString('hex');
+  const tmp = `${filePath}.${process.pid}.${rand}.tmp`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify(payload), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
     fs.renameSync(tmp, filePath);
   } catch (err) {
     try {
@@ -148,7 +150,13 @@ export function acquireRefreshLock(env = process.env, nowMs = Date.now(), staleM
       if (nowMs - stat.mtimeMs < staleMs) {
         return false; // Already refreshing
       }
-      fs.unlinkSync(lockPath);
+      const stalePath = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+      fs.renameSync(lockPath, stalePath);
+      try {
+        fs.unlinkSync(stalePath);
+      } catch {
+        // Ignore cleanup failure
+      }
       fd = fs.openSync(lockPath, 'wx', 0o600);
     } catch {
       return false; // Lost race to another process or cannot recover lock

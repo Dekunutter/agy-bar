@@ -3,25 +3,25 @@
 A fast, zero-dependency, 1-line in-terminal status bar for **Google Antigravity CLI (`agy`)** focused on your **5-hour quota**, **burn pace**, and **active context window**.
 
 ```text
-Neon │ high │ auto                     ctx █░░░░░░░ 14% (149k) │ 5h ██░░░░┆░░░ 16% ↺1h35m ▼-52%
-Carbon │ high │ plan              ctx █████░░░ 68% (136k) │ 5h ███┃███░░░ 62% ↺3h30m ▲out ~1h50m
+ctx █░░░░░░░ 14% (149k) │ 5h ██░░░░┆░░░ 16% ↺1h35m ▼-52%                               auto │ Neon │ high
+ctx █████░░░ 68% (136k) │ 5h ███┃██░░░░ 62% ↺3h30m ▲out ~55m                         plan │ Carbon │ high
 ```
 
 ## What It Shows
 
-**Left side** — active session state:
-1. **Model**: Shortened for compact display (`Gemini Neon (High)` → `Neon`, `Claude Opus 5.5` → `Claude Opus 5.5`).
-2. **Effort**: Reasoning effort level (`low`, `medium`, `high`, `xhigh`, `max`), automatically extracted from `model.effort` or the model display label.
-3. **Mode**: Current `agy` execution mode (`auto`, `accept-edits`, `plan`, `default`), color-coded for quick scanning.
-
-**Right side** — context & quota usage (right-aligned across your terminal width):
-4. **Context window**: Mini progress bar, percentage used, and token count when space allows.
-5. **5-hour quota** (`gemini-5h` for Gemini models, automatically switching to `3p-5h` for Claude/GPT models):
+**Left side** (default `usage-left` layout, matching `agy`'s built-in status bar) — context & quota usage:
+1. **Context window**: Mini progress bar, percentage used, and token count when space allows.
+2. **5-hour quota** (`gemini-5h` for Gemini models, automatically switching to `3p-5h` for Claude/GPT models):
    - **% used** (default; or `% left` with `--remaining`).
    - **Pace marker inside the bar**: `┆` marks where linear elapsed time sits in the 5-hour window; it turns into `┃` once your usage crosses ahead of linear pace.
    - **Reset countdown**: `↺1h35m` until the 5-hour window refreshes.
    - **Pace indicator**: Shows whether you are under pace (`▼-52%`), on pace, burning fast (`▲+14%`), or projected to hit the limit before reset (`▲out ~1h50m`).
-6. **Responsive layout**: Automatically drops token counts, progress bars, and compacts effort/mode tags on narrower panes so the bar stays cleanly left/right aligned on one line.
+
+**Right side** — active session state (`mode │ model │ effort`):
+3. **Mode**: Current `agy` execution mode (`auto`, `accept-edits`, `plan`, `default`), color-coded for quick scanning.
+4. **Model**: Shortened for compact display (`Gemini Neon (High)` → `Neon`, `Claude Opus 5.5` → `Claude Opus 5.5`).
+5. **Effort**: Reasoning effort level (`low`, `medium`, `high`, `xhigh`, `max`), automatically extracted from `model.effort` or the model display label.
+6. **Configurable layout & responsive widths**: Switch sides with `--layout model-left` (or `"layout": "model-left"` in `config.json`) to place `model │ effort │ mode` on the left and usage on the right. Automatically drops token counts, progress bars, and compacts effort/mode tags on narrower panes so the bar stays cleanly aligned on one line.
 
 ## Install
 
@@ -59,8 +59,16 @@ agy-bar install --stack
 CLI flags (can also be passed to `agy-bar install`):
 
 - `--used` (default) / `--remaining`
+- `--layout <usage-left|model-left>` — put usage on the left & `mode │ model │ effort` on the right (`usage-left`, default), or `model │ effort │ mode` on the left & usage on the right (`model-left`)
+- `--bar-style <dither|smooth|shade|solid>` — choose sub-cell leading-edge style:
+  - `dither` (default) — crisp pixel-dithered Braille dots (`⠅⡇⡗⡷⣷`)
+  - `smooth` — 1/8th-cell fractional horizontal blocks (`▏▎▍▌▋▊▉`)
+  - `shade` — Unicode shade blocks (`▒▓`)
+  - `solid` — whole-cell blocks only (`█░`)
 - `--no-tokens` — hide context token count
 - `--no-pace` — hide pace pip and burn-rate indicator
+- `--no-pace-marker` — hide the `┆`/`┃` pace marker inside the 5h bar (keeps text pace indicator)
+- `--no-dither` — shorthand for `--bar-style solid`
 - `--no-mode` — hide current agent execution mode
 - `--no-color` — disable ANSI colors (also respects `NO_COLOR`)
 - `--width <cols>` — override terminal width for previewing
@@ -70,8 +78,11 @@ Optional config file at `~/.config/agy-bar/config.json`:
 ```json
 {
   "mode": "used",
+  "layout": "usage-left",
+  "barStyle": "dither",
   "showTokens": true,
   "showPace": true,
+  "showPaceMarker": true,
   "showMode": true,
   "noColor": false
 }

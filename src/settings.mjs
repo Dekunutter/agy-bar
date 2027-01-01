@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,24 +29,12 @@ export function readAgySettings(settingsPath = getAgySettingsPath()) {
   return { exists: true, data: parsed };
 }
 
-function writePrivateBackup(srcPath, backupPath) {
-  const contents = fs.readFileSync(srcPath);
-  fs.writeFileSync(backupPath, contents, { mode: 0o600 });
+function atomicWritePrivate(targetPath, contents) {
+  const rand = crypto.randomBytes(6).toString('hex');
+  const tmpPath = `${targetPath}.${process.pid}.${rand}.tmp`;
   try {
-    fs.chmodSync(backupPath, 0o600);
-  } catch {
-    // Ignore chmod failures on non-POSIX filesystems
-  }
-}
-
-function atomicWriteSettings(settingsPath, data) {
-  const tmpPath = `${settingsPath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
-    fs.renameSync(tmpPath, settingsPath);
+    fs.writeFileSync(tmpPath, contents, { flag: 'wx', mode: 0o600 });
+    fs.renameSync(tmpPath, targetPath);
   } catch (err) {
     try {
       fs.unlinkSync(tmpPath);
@@ -54,6 +43,15 @@ function atomicWriteSettings(settingsPath, data) {
     }
     throw err;
   }
+}
+
+function writePrivateBackup(srcPath, backupPath) {
+  const contents = fs.readFileSync(srcPath);
+  atomicWritePrivate(backupPath, contents);
+}
+
+function atomicWriteSettings(settingsPath, data) {
+  atomicWritePrivate(settingsPath, `${JSON.stringify(data, null, 2)}\n`);
 }
 
 export function installStatusLine(command, options = {}) {

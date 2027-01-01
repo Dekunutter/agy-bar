@@ -9,7 +9,7 @@ import {
   triggerBackgroundRefresh,
   writeQuotaCache,
 } from './cache.mjs';
-import { getConfigPath, loadConfig } from './config.mjs';
+import { getConfigPath, loadConfig, normalizeBarStyle, normalizeLayout } from './config.mjs';
 import { renderStatusLine } from './format.mjs';
 import { normalizeQuotaMap, selectFiveHourBucket } from './quota.mjs';
 import { getAgySettingsPath, installStatusLine, readAgySettings, uninstallStatusLine } from './settings.mjs';
@@ -28,6 +28,8 @@ function parseArgs(argv) {
     else if (arg === '--used') flags.mode = 'used';
     else if (arg === '--no-tokens') flags.showTokens = false;
     else if (arg === '--no-pace') flags.showPace = false;
+    else if (arg === '--no-pace-marker') flags.showPaceMarker = false;
+    else if (arg === '--no-dither') flags.ditherBars = false;
     else if (arg === '--no-mode') flags.showMode = false;
     else if (arg === '--stack') flags.stack = true;
     else if (arg === '--live') flags.live = true;
@@ -37,6 +39,12 @@ function parseArgs(argv) {
     else if (arg === '--version' || arg === '-v') flags.version = true;
     else if (arg === '--width' && argv[i + 1]) {
       flags.width = Number.parseInt(argv[++i], 10);
+    } else if (arg === '--layout' && argv[i + 1]) {
+      const layout = normalizeLayout(argv[++i]);
+      if (layout) flags.layout = layout;
+    } else if (arg === '--bar-style' && argv[i + 1]) {
+      const barStyle = normalizeBarStyle(argv[++i]);
+      if (barStyle) flags.barStyle = barStyle;
     } else if (arg === '--command' && argv[i + 1]) {
       flags.command = argv[++i];
     } else if (!arg.startsWith('-')) {
@@ -60,7 +68,7 @@ function readStdin(maxBytes = MAX_STDIN_BYTES) {
         const remaining = maxBytes - totalBytes;
         if (remaining > 0) chunks.push(buf.subarray(0, remaining));
         truncated = true;
-        process.stdin.pause();
+        process.stdin.destroy();
         resolve(Buffer.concat(chunks).toString('utf8'));
         return;
       }
@@ -78,10 +86,15 @@ function readStdin(maxBytes = MAX_STDIN_BYTES) {
 
 export function shellQuote(str, platform = process.platform) {
   const s = String(str);
-  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(s)) return s;
   if (platform === 'win32') {
-    return `"${s.replace(/(["\\])/g, '\\$1')}"`;
+    if (/^[A-Za-z0-9_.:/\\-]+$/.test(s)) return s;
+    const escaped = s
+      .replace(/(\\*)"/g, '$1$1\\"')
+      .replace(/(\\+)$/, '$1$1')
+      .replace(/%/g, '"^%"');
+    return `"${escaped}"`;
   }
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(s)) return s;
   return `'${s.replace(/'/g, "'\\''")}'`;
 }
 
@@ -125,9 +138,13 @@ export function resolveInstalledCommand(customCommand, options = {}) {
 function buildInstallCommand(baseCmd, flags) {
   const parts = [baseCmd];
   if (flags.mode === 'remaining') parts.push('--remaining');
+  if (flags.layout) parts.push('--layout', flags.layout);
+  if (flags.barStyle) parts.push('--bar-style', flags.barStyle);
   if (flags.noColor) parts.push('--no-color');
   if (flags.showTokens === false) parts.push('--no-tokens');
   if (flags.showPace === false) parts.push('--no-pace');
+  if (flags.showPaceMarker === false) parts.push('--no-pace-marker');
+  if (flags.ditherBars === false) parts.push('--no-dither');
   if (flags.showMode === false) parts.push('--no-mode');
   return parts.join(' ');
 }
@@ -145,8 +162,14 @@ Usage:
 Display options:
   --used                         Show 5h quota as % used (default)
   --remaining                    Show 5h quota as % remaining
+  --layout <usage-left|model-left>
+                                 Choose layout: usage-left (default, agy-style) or model-left
+  --bar-style <dither|smooth|shade|solid>
+                                 Progress bar leading-edge style (default: dither)
   --no-tokens                    Hide context token count on wide terminals
   --no-pace                      Hide pace marker and burn-rate indicator
+  --no-pace-marker               Hide the vertical pace marker inside the 5h bar
+  --no-dither                    Shorthand for --bar-style solid
   --no-mode                      Hide current agent execution mode
   --no-color                     Disable ANSI colors (also respects NO_COLOR)
   --width <cols>                 Override terminal width (for preview/testing)
@@ -399,9 +422,13 @@ export async function runCli(argv) {
 
   const config = loadConfig({
     mode: flags.mode,
+    layout: flags.layout,
+    barStyle: flags.barStyle,
     noColor: flags.noColor,
     showTokens: flags.showTokens,
     showPace: flags.showPace,
+    showPaceMarker: flags.showPaceMarker,
+    ditherBars: flags.ditherBars,
     showMode: flags.showMode,
   });
 

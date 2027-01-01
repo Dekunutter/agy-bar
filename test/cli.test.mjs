@@ -30,7 +30,41 @@ test('CLI renders statusLine JSON piped on stdin and exits 0', () => {
   assert.equal(res.status, 0);
   const out = res.stdout.replace(/\r?\n$/, '');
   assert.equal(out.length, 103); // 105 - default rightMargin (2)
-  assert.match(out, /^Neon │ high │ auto\s{2,}ctx █░░░░░░░ 14% \(149k\) │ 5h ██░░░░┆░░░ 16% ↺1h35m ▼-52%$/);
+  assert.match(out, /^ctx █⠅░░░░░░ 14% \(149k\) │ 5h █⡷░░░░┆░░░ 16% ↺1h35m ▼-52%\s{2,}auto │ Neon │ high$/);
+
+  const modelLeftRes = spawnSync(process.execPath, [BIN, '--no-color', '--layout', 'model-left'], {
+    input,
+    encoding: 'utf8',
+    env: { ...process.env, AGY_BAR_NO_FALLBACK: '1' },
+  });
+  assert.equal(modelLeftRes.status, 0);
+  assert.match(
+    modelLeftRes.stdout.replace(/\r?\n$/, ''),
+    /^Neon │ high │ auto\s{2,}ctx █⠅░░░░░░ 14% \(149k\) │ 5h █⡷░░░░┆░░░ 16% ↺1h35m ▼-52%$/,
+  );
+
+  const smoothRes = spawnSync(process.execPath, [BIN, '--no-color', '--bar-style', 'smooth'], {
+    input,
+    encoding: 'utf8',
+    env: { ...process.env, AGY_BAR_NO_FALLBACK: '1' },
+  });
+  assert.equal(smoothRes.status, 0);
+  assert.match(smoothRes.stdout, /5h █▋░░░░┆░░░ 16%/);
+
+  const solidNoMarkerRes = spawnSync(
+    process.execPath,
+    [BIN, '--no-color', '--no-dither', '--no-pace-marker'],
+    {
+      input,
+      encoding: 'utf8',
+      env: { ...process.env, AGY_BAR_NO_FALLBACK: '1' },
+    },
+  );
+  assert.equal(solidNoMarkerRes.status, 0);
+  assert.match(
+    solidNoMarkerRes.stdout.replace(/\r?\n$/, ''),
+    /^ctx █░░░░░░░ 14% \(149k\) │ 5h ██░░░░░░░░ 16% ↺1h35m ▼-52%\s{2,}auto │ Neon │ high$/,
+  );
 });
 
 test('CLI never exits non-zero on malformed or empty stdin', () => {
@@ -75,7 +109,7 @@ test('CLI uses cached quota fallback when stdin omits 5h bucket', () => {
     });
 
     assert.equal(res.status, 0);
-    assert.match(res.stdout.trim(), /5h ███░░┆░░░░ 25% ↺2h30m/);
+    assert.match(res.stdout.trim(), /5h ██⡗░░┆░░░░ 25% ↺2h30m/);
   } finally {
     fs.rmSync(tmpCache, { recursive: true, force: true });
   }

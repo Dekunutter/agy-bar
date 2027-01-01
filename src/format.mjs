@@ -1,3 +1,4 @@
+import { normalizeBarStyle, normalizeLayout } from './config.mjs';
 import {
   computeFiveHourMetrics,
   extractContextMetrics,
@@ -47,6 +48,7 @@ const EFFORT_COMPACT = {
 
 const EFFORT_PAREN_RE = /\s*\((Extra|XHigh|High|Medium|Med|Low|Max|None)\)\s*$/i;
 const EFFORT_ID_SUFFIX_RE = /(?:^|[-_])(xhigh|extra|high|medium|low|max|none)$/i;
+const MAX_TARGET_WIDTH = 500;
 // Strips CSI, OSC (BEL or ST terminated), DCS/SOS/PM/APC, and 2-byte ESC sequences
 const ANSI_ESCAPE_RE =
   /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/g;
@@ -150,13 +152,19 @@ export function formatModelName(model, compact = false) {
   return name;
 }
 
+function truncateText(str, maxLen) {
+  const chars = [...str];
+  if (chars.length <= maxLen) return str;
+  return `${chars.slice(0, Math.max(1, maxLen - 1)).join('')}…`;
+}
+
 export function formatEffort(effort, compact = false) {
   const normalized = normalizeEffort(effort);
   if (!normalized) return null;
   if (compact) {
-    return EFFORT_COMPACT[normalized] || normalized;
+    return truncateText(EFFORT_COMPACT[normalized] || normalized, 12);
   }
-  return normalized;
+  return truncateText(normalized, 20);
 }
 
 function getEffortColor(effort) {
@@ -231,10 +239,10 @@ export function extractMode(payload) {
 export function formatMode(mode, compact = false) {
   const normalized = normalizeModeName(mode);
   if (!normalized) return null;
-  if (!compact) return normalized;
+  if (!compact) return truncateText(normalized, 24);
   if (normalized === 'accept-edits') return 'edits';
   if (normalized === 'default') return 'def';
-  return normalized;
+  return truncateText(normalized, 12);
 }
 
 function getModeColor(mode) {
@@ -252,16 +260,51 @@ function getModeColor(mode) {
   }
 }
 
+const BAR_STYLE_RAMPS = {
+  // True pixel-dithered edge using Braille dot patterns (never alpha-blended by terminals)
+  dither: { chars: ['⠅', '⡇', '⡗', '⡷', '⣷'], minRem: 0.12, maxRem: 0.88 },
+  // Crisp 1/8th-cell fractional horizontal blocks
+  smooth: { chars: ['▏', '▎', '▍', '▌', '▋', '▊', '▉'], minRem: 0.08, maxRem: 0.92 },
+  // Unicode shade blocks (translucent fade in terminals with custom box-drawing renderers)
+  shade: { chars: ['▒', '▓'], minRem: 0.15, maxRem: 0.85 },
+};
+
 /**
- * Render a compact progress bar with an optional embedded linear-pace marker.
+ * Render a compact progress bar with configurable sub-cell style and embedded linear-pace marker.
  * Filled cells use `█`, empty cells use `░`.
+ * `barStyle` supports:
+ *  - `'dither'` (default): true pixel-dithered Braille edge (`⠅⡇⡗⡷⣷`)
+ *  - `'smooth'`: crisp 1/8th-cell fractional blocks (`▏▎▍▌▋▊▉`)
+ *  - `'shade'`: Unicode shade blocks (`▒▓`)
+ *  - `'solid'` (or `false`): whole-cell blocks only
  * If `paceFraction` (0..1) is provided, marks where elapsed time sits in the window:
- *  - `┆` when uncrossed (empty cell) -> visually shows headroom
- *  - `┃` when crossed (filled cell) -> visually shows burning past linear pace
+ *  - `┆` when uncrossed -> visually shows headroom
+ *  - `┃` when crossed -> visually shows burning past linear pace
  */
-export function renderBar(fraction, width, colorCode, style, paceFraction = null) {
+export function renderBar(fraction, width, colorCode, style, paceFraction = null, barStyle = 'dither') {
   const clamped = Math.max(0, Math.min(1, fraction));
-  const filled = Math.round(clamped * width);
+  const resolvedStyle =
+    typeof barStyle === 'boolean' ? (barStyle ? 'dither' : 'solid') : normalizeBarStyle(barStyle) || 'dither';
+  const ramp = BAR_STYLE_RAMPS[resolvedStyle] || null;
+
+  let fullCells;
+  let partialChar = null;
+
+  if (ramp) {
+    const exact = clamped * width;
+    fullCells = Math.floor(exact);
+    const rem = exact - fullCells;
+    if (rem >= ramp.maxRem) {
+      fullCells = Math.min(width, fullCells + 1);
+    } else if (rem >= ramp.minRem) {
+      const span = ramp.maxRem - ramp.minRem;
+      const idx = Math.min(ramp.chars.length - 1, Math.floor(((rem - ramp.minRem) / span) * ramp.chars.length));
+      partialChar = ramp.chars[idx];
+    }
+  } else {
+    fullCells = Math.round(clamped * width);
+  }
+
   const paceIdx =
     paceFraction !== null && Number.isFinite(paceFraction) && paceFraction > 0.02 && paceFraction < 0.98
       ? Math.min(width - 1, Math.max(0, Math.floor(paceFraction * width)))
@@ -269,15 +312,19 @@ export function renderBar(fraction, width, colorCode, style, paceFraction = null
 
   let out = '';
   for (let i = 0; i < width; i++) {
-    const isFilled = i < filled;
+    const isFull = i < fullCells;
+    const isPartial = !isFull && partialChar !== null && i === fullCells;
     if (i === paceIdx) {
-      if (isFilled) {
+      const isCrossed = isFull || (isPartial && clamped >= paceFraction);
+      if (isCrossed) {
         out += style(ANSI.bold + ANSI.white, '┃');
       } else {
         out += style(ANSI.white, '┆');
       }
-    } else if (isFilled) {
+    } else if (isFull) {
       out += style(colorCode, '█');
+    } else if (isPartial) {
+      out += style(colorCode, partialChar);
     } else {
       out += style(ANSI.gray, '░');
     }
@@ -331,7 +378,7 @@ function formatPaceTag(metrics, style, compact) {
 
 function resolveTargetWidth(payload, widthOverride, config) {
   if (typeof widthOverride === 'number' && Number.isFinite(widthOverride) && widthOverride > 0) {
-    return Math.floor(widthOverride);
+    return clampInt(widthOverride, 1, MAX_TARGET_WIDTH, 100);
   }
   const margin = clampInt(config.rightMargin, 0, 40, 2);
   if (
@@ -339,46 +386,44 @@ function resolveTargetWidth(payload, widthOverride, config) {
     Number.isFinite(payload.terminal_width) &&
     payload.terminal_width > 0
   ) {
-    return Math.max(1, Math.floor(payload.terminal_width) - margin);
+    return clampInt(Math.floor(payload.terminal_width) - margin, 1, MAX_TARGET_WIDTH, 100);
   }
   const envCols = Number.parseInt(process.env.COLUMNS || '', 10);
   if (Number.isFinite(envCols) && envCols > 0) {
-    return Math.max(1, envCols - margin);
+    return clampInt(envCols - margin, 1, MAX_TARGET_WIDTH, 100);
   }
   if (typeof process.stdout.columns === 'number' && process.stdout.columns > 0) {
-    return Math.max(1, process.stdout.columns - margin);
+    return clampInt(process.stdout.columns - margin, 1, MAX_TARGET_WIDTH, 100);
   }
   return 100;
 }
 
-function buildLeftSegment({ model, effort, mode, showMode, compact, style, sep }) {
-  const parts = [];
+function buildSessionSegment({ model, effort, mode, showMode, compact, order, style, sep }) {
   const modelText = compact && model.length > 14 ? `${model.slice(0, 13)}…` : model;
-  parts.push(style(ANSI.bold + ANSI.white, modelText));
+  const modelPart = style(ANSI.bold + ANSI.white, modelText);
 
-  if (effort) {
-    const effortText = formatEffort(effort, compact);
-    if (effortText) {
-      parts.push(style(getEffortColor(effort), effortText));
-    }
-  }
+  const effortText = effort ? formatEffort(effort, compact) : null;
+  const effortPart = effortText ? style(getEffortColor(effort), effortText) : null;
 
-  if (showMode && mode) {
-    const modeText = formatMode(mode, compact);
-    if (modeText) {
-      parts.push(style(getModeColor(mode), modeText));
-    }
-  }
+  const modeText = showMode && mode ? formatMode(mode, compact) : null;
+  const modePart = modeText ? style(getModeColor(mode), modeText) : null;
 
-  return parts.join(sep);
+  const parts =
+    order === 'mode-first'
+      ? [modePart, modelPart, effortPart]
+      : [modelPart, effortPart, modePart];
+
+  return parts.filter(Boolean).join(sep);
 }
 
-function buildRightSegment({
+function buildUsageSegment({
   ctx,
   metrics,
   quotaMode,
   showTokens,
   showPace,
+  showPaceMarker,
+  barStyle,
   showBars,
   compactPace,
   ctxBarWidth,
@@ -395,7 +440,7 @@ function buildRightSegment({
       : '';
   const ctxLabel = style(ANSI.dim, 'ctx');
   const ctxSegment = showBars
-    ? `${ctxLabel} ${renderBar(ctx.usedPercent / 100, ctxBarWidth, ctxColor, style)} ${ctxPct}${tokenStr}`
+    ? `${ctxLabel} ${renderBar(ctx.usedPercent / 100, ctxBarWidth, ctxColor, style, null, barStyle)} ${ctxPct}${tokenStr}`
     : `${ctxLabel} ${ctxPct}`;
 
   // 5h Quota segment
@@ -408,11 +453,11 @@ function buildRightSegment({
     const displayPct = quotaMode === 'remaining' ? metrics.remainingPercent : metrics.usedPercent;
     const pctSuffix = quotaMode === 'remaining' ? '% left' : '%';
     const barFraction = quotaMode === 'remaining' ? metrics.remainingFraction : metrics.usedFraction;
-    const pacePip = quotaMode === 'used' && showPace ? metrics.elapsedFraction : null;
+    const pacePip = quotaMode === 'used' && showPace && showPaceMarker ? metrics.elapsedFraction : null;
 
     const parts = [style(ANSI.dim, labelPrefix)];
     if (showBars) {
-      parts.push(renderBar(barFraction, quotaBarWidth, qColor, style, pacePip));
+      parts.push(renderBar(barFraction, quotaBarWidth, qColor, style, pacePip, barStyle));
     }
     parts.push(style(qColor + (metrics.usedPercent >= 80 ? ANSI.bold : ''), `${displayPct}${pctSuffix}`));
 
@@ -436,7 +481,9 @@ function buildRightSegment({
 
 /**
  * Render the 1-line status bar string from a statusLine payload and optional fallback quota map.
- * Places model, effort, and mode on the left; context window and 5h quota on the right.
+ * Supports two split layouts:
+ *  - 'usage-left' (default, matches agy): context & 5h quota on the left; mode │ model │ effort on the right.
+ *  - 'model-left': model │ effort │ mode on the left; context & 5h quota on the right.
  */
 export function renderStatusLine(payload, options = {}) {
   const {
@@ -448,8 +495,13 @@ export function renderStatusLine(payload, options = {}) {
 
   const noColor = Boolean(config.noColor);
   const quotaMode = config.mode === 'remaining' ? 'remaining' : 'used';
+  const layout = normalizeLayout(config.layout) || 'usage-left';
+  const isUsageLeft = layout === 'usage-left';
   const showTokens = config.showTokens !== false;
   const showPace = config.showPace !== false;
+  const showPaceMarker = config.showPaceMarker !== false;
+  const barStyle =
+    normalizeBarStyle(config.barStyle) || (config.ditherBars === false ? 'solid' : 'dither');
   const showMode = config.showMode !== false;
   const ctxBarWidth = clampInt(config.contextBarWidth, 1, 40, 8);
   const quotaBarWidth = clampInt(config.quotaBarWidth, 1, 40, 10);
@@ -471,38 +523,41 @@ export function renderStatusLine(payload, options = {}) {
 
   // Progressive layout tiers: pick the richest layout that fits within targetWidth
   const tiers = [
-    { compactLeft: false, showBars: true, showTokens, showPace, compactPace: false },
-    { compactLeft: false, showBars: true, showTokens: false, showPace, compactPace: true },
-    { compactLeft: true, showBars: false, showTokens: false, showPace, compactPace: true },
-    { compactLeft: true, showBars: false, showTokens: false, showPace: false, compactPace: true },
+    { compactSession: false, showBars: true, showTokens, showPace, compactPace: false },
+    { compactSession: false, showBars: true, showTokens: false, showPace, compactPace: true },
+    { compactSession: true, showBars: false, showTokens: false, showPace, compactPace: true },
+    { compactSession: true, showBars: false, showTokens: false, showPace: false, compactPace: true },
   ];
 
   const minGap = 2;
-  const leftCache = new Map();
+  const sessionCache = new Map();
   let chosen = null;
 
   for (const tier of tiers) {
-    let cachedLeft = leftCache.get(tier.compactLeft);
-    if (!cachedLeft) {
-      const text = buildLeftSegment({
+    let cachedSession = sessionCache.get(tier.compactSession);
+    if (!cachedSession) {
+      const text = buildSessionSegment({
         model,
         effort,
         mode: activeMode,
         showMode,
-        compact: tier.compactLeft,
+        compact: tier.compactSession,
+        order: isUsageLeft ? 'mode-first' : 'model-first',
         style,
         sep,
       });
-      cachedLeft = { text, width: visibleWidth(text) };
-      leftCache.set(tier.compactLeft, cachedLeft);
+      cachedSession = { text, width: visibleWidth(text) };
+      sessionCache.set(tier.compactSession, cachedSession);
     }
 
-    const right = buildRightSegment({
+    const usageText = buildUsageSegment({
       ctx,
       metrics,
       quotaMode,
       showTokens: tier.showTokens,
       showPace: tier.showPace,
+      showPaceMarker,
+      barStyle,
       showBars: tier.showBars,
       compactPace: tier.compactPace,
       ctxBarWidth,
@@ -510,14 +565,18 @@ export function renderStatusLine(payload, options = {}) {
       style,
       sep,
     });
+    const usageWidth = visibleWidth(usageText);
 
-    const leftW = cachedLeft.width;
-    const rightW = visibleWidth(right);
-    chosen = { left: cachedLeft.text, right, leftW, rightW };
+    const left = isUsageLeft ? usageText : cachedSession.text;
+    const leftW = isUsageLeft ? usageWidth : cachedSession.width;
+    const right = isUsageLeft ? cachedSession.text : usageText;
+    const rightW = isUsageLeft ? cachedSession.width : usageWidth;
+
+    chosen = { left, right, leftW, rightW };
 
     if (leftW + minGap + rightW <= targetWidth) {
       const gap = targetWidth - leftW - rightW;
-      return `${cachedLeft.text}${' '.repeat(gap)}${right}`;
+      return `${left}${' '.repeat(gap)}${right}`;
     }
   }
 
