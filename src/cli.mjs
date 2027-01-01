@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +5,7 @@ import {
   clearRefreshLock,
   fetchLiveUsage,
   readQuotaCache,
+  recordRefreshFailure,
   triggerBackgroundRefresh,
   writeQuotaCache,
 } from './cache.mjs';
@@ -46,25 +46,80 @@ function parseArgs(argv) {
   return { command: positional[0] || null, flags };
 }
 
-function readStdin() {
+const MAX_STDIN_BYTES = 1024 * 1024; // 1 MiB safety cap
+
+function readStdin(maxBytes = MAX_STDIN_BYTES) {
   return new Promise((resolve) => {
     const chunks = [];
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (chunk) => chunks.push(chunk));
-    process.stdin.on('end', () => resolve(chunks.join('')));
-    process.stdin.on('error', () => resolve(''));
+    let totalBytes = 0;
+    let truncated = false;
+    process.stdin.on('data', (chunk) => {
+      if (truncated) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+      if (totalBytes + buf.length > maxBytes) {
+        const remaining = maxBytes - totalBytes;
+        if (remaining > 0) chunks.push(buf.subarray(0, remaining));
+        truncated = true;
+        process.stdin.pause();
+        resolve(Buffer.concat(chunks).toString('utf8'));
+        return;
+      }
+      chunks.push(buf);
+      totalBytes += buf.length;
+    });
+    process.stdin.on('end', () => {
+      if (!truncated) resolve(Buffer.concat(chunks).toString('utf8'));
+    });
+    process.stdin.on('error', () => {
+      if (!truncated) resolve('');
+    });
   });
 }
 
-function resolveInstalledCommand(customCommand) {
-  if (customCommand) return customCommand;
-  try {
-    const found = execFileSync('which', ['agy-bar'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    if (found) return 'agy-bar';
-  } catch {
-    // Fall back to explicit script path
+export function shellQuote(str, platform = process.platform) {
+  const s = String(str);
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(s)) return s;
+  if (platform === 'win32') {
+    return `"${s.replace(/(["\\])/g, '\\$1')}"`;
   }
-  return BIN_SCRIPT_PATH;
+  return `'${s.replace(/'/g, "'\\''")}'`;
+}
+
+export function findExecutableInPath(name, env = process.env, platform = process.platform) {
+  const pathVal = env.PATH || env.Path || '';
+  if (!pathVal) return null;
+  const dirs = pathVal.split(path.delimiter).filter(Boolean);
+  const exts =
+    platform === 'win32'
+      ? (env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
+      : [''];
+
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, `${name}${ext}`);
+      try {
+        const stat = fs.statSync(candidate);
+        if (!stat.isFile()) continue;
+        if (platform !== 'win32') {
+          fs.accessSync(candidate, fs.constants.X_OK);
+        }
+        return candidate;
+      } catch {
+        // Try next candidate
+      }
+    }
+  }
+  return null;
+}
+
+export function resolveInstalledCommand(customCommand, options = {}) {
+  if (customCommand) return customCommand;
+  const { env = process.env, platform = process.platform, scriptPath = BIN_SCRIPT_PATH } = options;
+  if (findExecutableInPath('agy-bar', env, platform)) {
+    return 'agy-bar';
+  }
+  const quotedPath = shellQuote(scriptPath, platform);
+  return platform === 'win32' ? `node ${quotedPath}` : quotedPath;
 }
 
 function buildInstallCommand(baseCmd, flags) {
@@ -110,7 +165,7 @@ function handleRefreshCache() {
     const { quota } = fetchLiveUsage();
     writeQuotaCache(quota);
   } catch {
-    // Swallow errors in background worker
+    recordRefreshFailure();
   } finally {
     clearRefreshLock();
   }
@@ -233,18 +288,17 @@ function runDoctor() {
 
   checks.push({ ok: true, name: 'Node.js', detail: process.version });
 
-  let agyPath = null;
-  try {
-    agyPath = execFileSync('which', ['agy'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const agyPath = findExecutableInPath('agy');
+  if (agyPath) {
     checks.push({ ok: true, name: 'agy binary', detail: agyPath });
-  } catch {
+  } else {
     checks.push({ ok: false, name: 'agy binary', detail: 'not found in PATH' });
   }
 
-  try {
-    const barPath = execFileSync('which', ['agy-bar'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const barPath = findExecutableInPath('agy-bar');
+  if (barPath) {
     checks.push({ ok: true, name: 'agy-bar in PATH', detail: barPath });
-  } catch {
+  } else {
     checks.push({ ok: false, name: 'agy-bar in PATH', detail: `not linked yet (run npm link; script: ${BIN_SCRIPT_PATH})` });
   }
 
@@ -307,6 +361,7 @@ async function handleStdinRender(config, flags) {
       const cached = readQuotaCache({
         ttlSeconds: config.cacheTtlSeconds,
         maxStaleSeconds: config.cacheMaxStaleSeconds,
+        failureBackoffSeconds: config.failureBackoffSeconds,
       });
       fallbackQuota = cached.quota;
       if (cached.stale) {

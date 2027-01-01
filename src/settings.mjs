@@ -8,10 +8,15 @@ export function getAgySettingsPath(env = process.env) {
 }
 
 export function readAgySettings(settingsPath = getAgySettingsPath()) {
-  if (!fs.existsSync(settingsPath)) {
-    return { exists: false, data: {} };
+  let raw;
+  try {
+    raw = fs.readFileSync(settingsPath, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      return { exists: false, data: {} };
+    }
+    throw err;
   }
-  const raw = fs.readFileSync(settingsPath, 'utf8');
   const trimmed = raw.trim();
   if (!trimmed) {
     return { exists: true, data: {} };
@@ -23,23 +28,58 @@ export function readAgySettings(settingsPath = getAgySettingsPath()) {
   return { exists: true, data: parsed };
 }
 
+function writePrivateBackup(srcPath, backupPath) {
+  const contents = fs.readFileSync(srcPath);
+  fs.writeFileSync(backupPath, contents, { mode: 0o600 });
+  try {
+    fs.chmodSync(backupPath, 0o600);
+  } catch {
+    // Ignore chmod failures on non-POSIX filesystems
+  }
+}
+
+function atomicWriteSettings(settingsPath, data) {
+  const tmpPath = `${settingsPath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.renameSync(tmpPath, settingsPath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup failure
+    }
+    throw err;
+  }
+}
+
 export function installStatusLine(command, options = {}) {
   const {
     settingsPath = getAgySettingsPath(),
     stackWithDefault = false,
-    padding = 0,
+    padding,
   } = options;
 
   const dir = path.dirname(settingsPath);
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 
   const { exists, data } = readAgySettings(settingsPath);
   let backupPath = null;
 
   if (exists) {
     backupPath = `${settingsPath}.agy-bar.bak`;
-    fs.copyFileSync(settingsPath, backupPath);
+    writePrivateBackup(settingsPath, backupPath);
   }
+
+  const resolvedPadding =
+    Number.isInteger(padding) && padding >= 0
+      ? padding
+      : Number.isInteger(data.statusLine?.padding) && data.statusLine.padding >= 0
+        ? data.statusLine.padding
+        : 0;
 
   const next = {
     ...data,
@@ -47,14 +87,12 @@ export function installStatusLine(command, options = {}) {
       type: 'command',
       command,
       enabled: true,
-      padding,
+      padding: resolvedPadding,
       stack_with_default: stackWithDefault,
     },
   };
 
-  const tmpPath = `${settingsPath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
-  fs.renameSync(tmpPath, settingsPath);
+  atomicWriteSettings(settingsPath, next);
 
   return { settingsPath, backupPath, statusLine: next.statusLine };
 }
@@ -67,14 +105,12 @@ export function uninstallStatusLine(options = {}) {
   }
 
   const backupPath = `${settingsPath}.agy-bar.bak`;
-  fs.copyFileSync(settingsPath, backupPath);
+  writePrivateBackup(settingsPath, backupPath);
 
   const next = { ...data };
   delete next.statusLine;
 
-  const tmpPath = `${settingsPath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
-  fs.renameSync(tmpPath, settingsPath);
+  atomicWriteSettings(settingsPath, next);
 
   return { settingsPath, backupPath, removed: true };
 }

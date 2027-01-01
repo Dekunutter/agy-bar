@@ -47,6 +47,18 @@ export function normalizeQuotaMap(source) {
     return source.quota;
   }
 
+  // If this is a statusLine session payload without a `quota` map, don't treat top-level keys as buckets
+  if (
+    'model' in source ||
+    'context_window' in source ||
+    'terminal_width' in source ||
+    'cycle_mode' in source ||
+    'session_id' in source ||
+    'conversation_id' in source
+  ) {
+    return {};
+  }
+
   // Format 3: Already a bucket map
   return source;
 }
@@ -73,7 +85,7 @@ export function selectFiveHourBucket(quotaMap, model) {
 
   // 1. Explicit quota_bucket on model if it is a 5h bucket
   const explicit = typeof model?.quota_bucket === 'string' ? model.quota_bucket : null;
-  if (explicit && isFiveHourBucketId(explicit, quotaMap[explicit])) {
+  if (explicit && Object.hasOwn(quotaMap, explicit) && isFiveHourBucketId(explicit, quotaMap[explicit])) {
     preferredOrder.push(explicit);
   }
 
@@ -85,7 +97,7 @@ export function selectFiveHourBucket(quotaMap, model) {
   }
 
   for (const id of preferredOrder) {
-    if (isUsableBucket(quotaMap[id])) {
+    if (Object.hasOwn(quotaMap, id) && isUsableBucket(quotaMap[id])) {
       return { id, bucket: quotaMap[id], isThirdParty: id.toLowerCase().startsWith('3p') };
     }
   }

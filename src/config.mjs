@@ -14,7 +14,13 @@ export const DEFAULT_CONFIG = Object.freeze({
   fallbackUsageCmd: true,
   cacheTtlSeconds: 60,
   cacheMaxStaleSeconds: 300,
+  failureBackoffSeconds: 30,
 });
+
+function clampInt(value, min, max, fallback) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
+}
 
 export function getConfigPath(env = process.env) {
   const base = env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
@@ -25,14 +31,12 @@ export function loadConfig(overrides = {}, env = process.env) {
   let fileConfig = {};
   const configPath = getConfigPath(env);
   try {
-    if (fs.existsSync(configPath)) {
-      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        fileConfig = parsed;
-      }
+    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      fileConfig = parsed;
     }
   } catch {
-    // Ignore invalid user config so statusLine never fails.
+    // Ignore missing or invalid user config so statusLine never fails.
   }
 
   const envConfig = {};
@@ -46,10 +50,26 @@ export function loadConfig(overrides = {}, env = process.env) {
     envConfig.fallbackUsageCmd = false;
   }
 
-  return {
+  const merged = {
     ...DEFAULT_CONFIG,
     ...fileConfig,
     ...envConfig,
     ...Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined)),
+  };
+
+  return {
+    ...merged,
+    mode: merged.mode === 'remaining' ? 'remaining' : 'used',
+    noColor: Boolean(merged.noColor),
+    showTokens: merged.showTokens !== false,
+    showPace: merged.showPace !== false,
+    showMode: merged.showMode !== false,
+    fallbackUsageCmd: merged.fallbackUsageCmd !== false,
+    rightMargin: clampInt(merged.rightMargin, 0, 40, DEFAULT_CONFIG.rightMargin),
+    contextBarWidth: clampInt(merged.contextBarWidth, 1, 40, DEFAULT_CONFIG.contextBarWidth),
+    quotaBarWidth: clampInt(merged.quotaBarWidth, 1, 40, DEFAULT_CONFIG.quotaBarWidth),
+    cacheTtlSeconds: clampInt(merged.cacheTtlSeconds, 5, 3600, DEFAULT_CONFIG.cacheTtlSeconds),
+    cacheMaxStaleSeconds: clampInt(merged.cacheMaxStaleSeconds, 10, 86400, DEFAULT_CONFIG.cacheMaxStaleSeconds),
+    failureBackoffSeconds: clampInt(merged.failureBackoffSeconds, 5, 3600, DEFAULT_CONFIG.failureBackoffSeconds),
   };
 }

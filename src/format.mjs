@@ -47,6 +47,10 @@ const EFFORT_COMPACT = {
 
 const EFFORT_PAREN_RE = /\s*\((Extra|XHigh|High|Medium|Med|Low|Max|None)\)\s*$/i;
 const EFFORT_ID_SUFFIX_RE = /(?:^|[-_])(xhigh|extra|high|medium|low|max|none)$/i;
+// Strips CSI, OSC (BEL or ST terminated), DCS/SOS/PM/APC, and 2-byte ESC sequences
+const ANSI_ESCAPE_RE =
+  /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/g;
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f]/g;
 
 function createStyler(noColor) {
   if (noColor) {
@@ -56,16 +60,25 @@ function createStyler(noColor) {
 }
 
 export function stripAnsi(str) {
-  return str.replace(/\x1b\[[0-9;]*m/g, '');
+  return String(str).replace(ANSI_ESCAPE_RE, '');
+}
+
+export function sanitizeText(str) {
+  return stripAnsi(str).replace(CONTROL_CHARS_RE, ' ').replace(/\s+/g, ' ').trim();
 }
 
 export function visibleWidth(str) {
   return [...stripAnsi(str)].length;
 }
 
+function clampInt(value, min, max, fallback) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
+}
+
 function normalizeEffort(raw) {
   if (typeof raw !== 'string') return null;
-  const key = raw.trim().toLowerCase();
+  const key = sanitizeText(raw).toLowerCase();
   if (!key) return null;
   return EFFORT_NORMALIZE[key] || key;
 }
@@ -95,7 +108,7 @@ export function extractModelAndEffort(payloadOrModel) {
     return { model: 'agy', effort: normalizeEffort(topEffort) };
   }
 
-  let name = String(modelObj.display_name || modelObj.id || 'agy').trim();
+  let name = sanitizeText(modelObj.display_name || modelObj.id || 'agy');
   if (!name) name = 'agy';
 
   let parsedEffort = null;
@@ -112,7 +125,7 @@ export function extractModelAndEffort(payloadOrModel) {
 
   let idEffort = null;
   if (typeof modelObj.id === 'string') {
-    const idMatch = modelObj.id.trim().match(EFFORT_ID_SUFFIX_RE);
+    const idMatch = sanitizeText(modelObj.id).match(EFFORT_ID_SUFFIX_RE);
     if (idMatch) idEffort = normalizeEffort(idMatch[1]);
   }
 
@@ -162,7 +175,7 @@ function getEffortColor(effort) {
 
 function normalizeModeName(raw) {
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
+  const trimmed = sanitizeText(raw);
   if (!trimmed) return null;
   const lower = trimmed.toLowerCase().replace(/[\s_]+/g, '-');
   if (lower === 'accept-edits' || lower === 'acceptedits') return 'accept-edits';
@@ -320,7 +333,7 @@ function resolveTargetWidth(payload, widthOverride, config) {
   if (typeof widthOverride === 'number' && Number.isFinite(widthOverride) && widthOverride > 0) {
     return Math.floor(widthOverride);
   }
-  const margin = Number.isInteger(config.rightMargin) && config.rightMargin >= 0 ? config.rightMargin : 2;
+  const margin = clampInt(config.rightMargin, 0, 40, 2);
   if (
     typeof payload?.terminal_width === 'number' &&
     Number.isFinite(payload.terminal_width) &&
@@ -438,8 +451,8 @@ export function renderStatusLine(payload, options = {}) {
   const showTokens = config.showTokens !== false;
   const showPace = config.showPace !== false;
   const showMode = config.showMode !== false;
-  const ctxBarWidth = Number.isInteger(config.contextBarWidth) ? config.contextBarWidth : 8;
-  const quotaBarWidth = Number.isInteger(config.quotaBarWidth) ? config.quotaBarWidth : 10;
+  const ctxBarWidth = clampInt(config.contextBarWidth, 1, 40, 8);
+  const quotaBarWidth = clampInt(config.quotaBarWidth, 1, 40, 10);
 
   const targetWidth = resolveTargetWidth(payload, widthOverride, config);
   const style = createStyler(noColor);
@@ -465,18 +478,25 @@ export function renderStatusLine(payload, options = {}) {
   ];
 
   const minGap = 2;
+  const leftCache = new Map();
   let chosen = null;
 
   for (const tier of tiers) {
-    const left = buildLeftSegment({
-      model,
-      effort,
-      mode: activeMode,
-      showMode,
-      compact: tier.compactLeft,
-      style,
-      sep,
-    });
+    let cachedLeft = leftCache.get(tier.compactLeft);
+    if (!cachedLeft) {
+      const text = buildLeftSegment({
+        model,
+        effort,
+        mode: activeMode,
+        showMode,
+        compact: tier.compactLeft,
+        style,
+        sep,
+      });
+      cachedLeft = { text, width: visibleWidth(text) };
+      leftCache.set(tier.compactLeft, cachedLeft);
+    }
+
     const right = buildRightSegment({
       ctx,
       metrics,
@@ -491,13 +511,13 @@ export function renderStatusLine(payload, options = {}) {
       sep,
     });
 
-    const leftW = visibleWidth(left);
+    const leftW = cachedLeft.width;
     const rightW = visibleWidth(right);
-    chosen = { left, right, leftW, rightW };
+    chosen = { left: cachedLeft.text, right, leftW, rightW };
 
     if (leftW + minGap + rightW <= targetWidth) {
       const gap = targetWidth - leftW - rightW;
-      return `${left}${' '.repeat(gap)}${right}`;
+      return `${cachedLeft.text}${' '.repeat(gap)}${right}`;
     }
   }
 
