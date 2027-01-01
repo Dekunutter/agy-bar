@@ -13,6 +13,7 @@ const BIN = path.resolve(__dirname, '..', 'bin', 'agy-bar.mjs');
 test('CLI renders statusLine JSON piped on stdin and exits 0', () => {
   const input = JSON.stringify({
     model: { id: 'gemini-4-neon-high', display_name: 'Gemini Neon (High)', effort: 'high' },
+    cycle_mode: 'auto',
     context_window: { used_percentage: 14.2, current_usage: { input_tokens: 149000 } },
     quota: {
       'gemini-5h': { remaining_fraction: 0.84, reset_in_seconds: 5700 },
@@ -27,7 +28,9 @@ test('CLI renders statusLine JSON piped on stdin and exits 0', () => {
   });
 
   assert.equal(res.status, 0);
-  assert.equal(res.stdout.trim(), 'Neon (H) │ ctx █░░░░░░░ 14% (149k) │ 5h ██░░░░┆░░░ 16% ↺1h35m ▼-52%');
+  const out = res.stdout.replace(/\r?\n$/, '');
+  assert.equal(out.length, 103); // 105 - default rightMargin (2)
+  assert.match(out, /^Neon │ high │ auto\s{2,}ctx █░░░░░░░ 14% \(149k\) │ 5h ██░░░░┆░░░ 16% ↺1h35m ▼-52%$/);
 });
 
 test('CLI never exits non-zero on malformed or empty stdin', () => {

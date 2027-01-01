@@ -28,6 +28,7 @@ function parseArgs(argv) {
     else if (arg === '--used') flags.mode = 'used';
     else if (arg === '--no-tokens') flags.showTokens = false;
     else if (arg === '--no-pace') flags.showPace = false;
+    else if (arg === '--no-mode') flags.showMode = false;
     else if (arg === '--stack') flags.stack = true;
     else if (arg === '--live') flags.live = true;
     else if (arg === '--demo') flags.demo = true;
@@ -72,6 +73,7 @@ function buildInstallCommand(baseCmd, flags) {
   if (flags.noColor) parts.push('--no-color');
   if (flags.showTokens === false) parts.push('--no-tokens');
   if (flags.showPace === false) parts.push('--no-pace');
+  if (flags.showMode === false) parts.push('--no-mode');
   return parts.join(' ');
 }
 
@@ -90,6 +92,7 @@ Display options:
   --remaining                    Show 5h quota as % remaining
   --no-tokens                    Hide context token count on wide terminals
   --no-pace                      Hide pace marker and burn-rate indicator
+  --no-mode                      Hide current agent execution mode
   --no-color                     Disable ANSI colors (also respects NO_COLOR)
   --width <cols>                 Override terminal width (for preview/testing)
 
@@ -115,90 +118,109 @@ function handleRefreshCache() {
 
 function runDemoPreview(config, widthOverride) {
   const now = Date.now();
+  const defaultWidth = widthOverride || Math.min(105, process.stdout.columns || 105);
   const cases = [
     {
       label: 'Under pace (calm)',
+      width: defaultWidth,
       payload: {
         model: { id: 'gemini-4-neon-high', display_name: 'Gemini Neon (High)', effort: 'high' },
+        cycle_mode: 'auto',
         context_window: { used_percentage: 14, current_usage: { input_tokens: 149000 } },
         quota: {
           'gemini-5h': { remaining_fraction: 0.84, reset_in_seconds: 5700 },
         },
-        terminal_width: widthOverride || 105,
       },
     },
     {
       label: 'On pace (moderate)',
+      width: defaultWidth,
       payload: {
-        model: { id: 'gemini-4-neon-high', display_name: 'Gemini Neon (High)', effort: 'high' },
+        model: { id: 'gemini-4-neon-medium', display_name: 'Gemini Neon (Medium)', effort: 'medium' },
+        cycle_mode: 'default',
         context_window: { used_percentage: 42, current_usage: { input_tokens: 84000 } },
         quota: {
           'gemini-5h': { remaining_fraction: 0.56, reset_in_seconds: 9900 },
         },
-        terminal_width: widthOverride || 105,
       },
     },
     {
       label: 'Burning fast (ETA)',
+      width: defaultWidth,
       payload: {
         model: { id: 'gemini-4-carbon-high', display_name: 'Gemini Carbon (High)', effort: 'high' },
+        cycle_mode: 'plan',
         context_window: { used_percentage: 68, current_usage: { input_tokens: 136000 } },
         quota: {
           'gemini-5h': { remaining_fraction: 0.38, reset_in_seconds: 12600 },
         },
-        terminal_width: widthOverride || 105,
       },
     },
     {
       label: 'Near limit (critical)',
+      width: defaultWidth,
       payload: {
-        model: { id: 'gemini-4-neon-high', display_name: 'Gemini Neon (High)', effort: 'high' },
+        model: { id: 'gemini-4-neon-xhigh', display_name: 'Gemini Neon (XHigh)', effort: 'xhigh' },
+        cycle_mode: 'accept-edits',
         context_window: { used_percentage: 86, current_usage: { input_tokens: 215000 } },
         quota: {
           'gemini-5h': { remaining_fraction: 0.11, reset_in_seconds: 7200 },
         },
-        terminal_width: widthOverride || 105,
       },
     },
     {
       label: '3rd-party model (3p)',
+      width: defaultWidth,
       payload: {
         model: { id: 'claude-opus-5-5', display_name: 'Claude Opus 5.5' },
+        cycle_mode: 'accept-edits',
         context_window: { used_percentage: 27, current_usage: { input_tokens: 54000 } },
         quota: {
           'gemini-5h': { remaining_fraction: 0.84, reset_in_seconds: 5700 },
           '3p-5h': { remaining_fraction: 0.72, reset_in_seconds: 10800 },
         },
-        terminal_width: widthOverride || 105,
       },
     },
     {
       label: 'Narrow terminal (64c)',
+      width: 64,
       payload: {
         model: { id: 'gemini-4-neon-high', display_name: 'Gemini Neon (High)', effort: 'high' },
+        cycle_mode: 'auto',
         context_window: { used_percentage: 42, current_usage: { input_tokens: 84000 } },
         quota: {
           'gemini-5h': { remaining_fraction: 0.38, reset_in_seconds: 12600 },
         },
-        terminal_width: 64,
       },
     },
   ];
 
-  for (const item of cases) {
+  for (let i = 0; i < cases.length; i++) {
+    const item = cases[i];
     const line = renderStatusLine(item.payload, {
       config,
       nowMs: now,
-      widthOverride: item.label.includes('Narrow') ? 64 : widthOverride,
+      widthOverride: item.width,
     });
-    process.stdout.write(`${item.label.padEnd(23)}  ${line}\n`);
+    const header = config.noColor ? item.label : `\x1b[2m${item.label}\x1b[0m`;
+    process.stdout.write(`${header}\n${line}\n${i < cases.length - 1 ? '\n' : ''}`);
   }
 }
 
 function runLivePreview(config, widthOverride) {
   const { quota } = fetchLiveUsage();
+  let cycleMode = 'auto';
+  try {
+    const { data } = readAgySettings();
+    if (typeof data.agentMode === 'string') {
+      cycleMode = data.agentMode || 'default';
+    }
+  } catch {
+    // Ignore settings read errors in preview
+  }
   const payload = {
     model: { id: 'gemini-4-neon-high', display_name: 'Gemini Neon (High)', effort: 'high' },
+    cycle_mode: cycleMode,
     context_window: { used_percentage: 0, current_usage: null },
     quota,
     terminal_width: widthOverride || process.stdout.columns || 100,
@@ -325,6 +347,7 @@ export async function runCli(argv) {
     noColor: flags.noColor,
     showTokens: flags.showTokens,
     showPace: flags.showPace,
+    showMode: flags.showMode,
   });
 
   if (command === 'install') {

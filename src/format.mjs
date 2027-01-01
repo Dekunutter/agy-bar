@@ -14,14 +14,39 @@ const ANSI = {
   red: '\x1b[31m',
   green: '\x1b[32m',
   yellow: '\x1b[33m',
+  magenta: '\x1b[35m',
   cyan: '\x1b[36m',
   white: '\x1b[37m',
   gray: '\x1b[90m',
   brightRed: '\x1b[91m',
   brightGreen: '\x1b[92m',
   brightYellow: '\x1b[93m',
+  brightMagenta: '\x1b[95m',
   brightCyan: '\x1b[96m',
 };
+
+const EFFORT_NORMALIZE = {
+  none: 'none',
+  low: 'low',
+  medium: 'medium',
+  med: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+  extra: 'xhigh',
+  max: 'max',
+};
+
+const EFFORT_COMPACT = {
+  none: '0',
+  low: 'L',
+  medium: 'M',
+  high: 'H',
+  xhigh: 'XH',
+  max: 'Max',
+};
+
+const EFFORT_PAREN_RE = /\s*\((Extra|XHigh|High|Medium|Med|Low|Max|None)\)\s*$/i;
+const EFFORT_ID_SUFFIX_RE = /(?:^|[-_])(xhigh|extra|high|medium|low|max|none)$/i;
 
 function createStyler(noColor) {
   if (noColor) {
@@ -34,56 +59,184 @@ export function stripAnsi(str) {
   return str.replace(/\x1b\[[0-9;]*m/g, '');
 }
 
+export function visibleWidth(str) {
+  return [...stripAnsi(str)].length;
+}
+
+function normalizeEffort(raw) {
+  if (typeof raw !== 'string') return null;
+  const key = raw.trim().toLowerCase();
+  if (!key) return null;
+  return EFFORT_NORMALIZE[key] || key;
+}
+
 /**
- * Shorten model display name for compact status bar presentation.
- * Examples:
- *  - "Gemini Neon (High)" -> "Neon (H)"
- *  - "Gemini 4 Hydrogen (Medium)" -> "Hydrogen (M)"
- *  - "Claude Opus 5.5" -> "Claude Opus 5.5"
- *  - "Orchestrator (Neon)" -> "Orch (Neon)"
+ * Extract shortened model name (without effort suffix) and normalized effort level.
+ * Accepts either a full statusLine payload or a model object directly.
  */
-export function formatModelName(model, compact = false) {
-  if (!model || typeof model !== 'object') return 'agy';
-  let name = String(model.display_name || model.id || 'agy').trim();
-  if (!name) return 'agy';
+export function extractModelAndEffort(payloadOrModel) {
+  const isPayload =
+    payloadOrModel &&
+    typeof payloadOrModel === 'object' &&
+    ('model' in payloadOrModel ||
+      'context_window' in payloadOrModel ||
+      'quota' in payloadOrModel ||
+      'cycle_mode' in payloadOrModel ||
+      'terminal_width' in payloadOrModel);
+
+  const modelObj = isPayload ? payloadOrModel.model : payloadOrModel;
+  const topEffort = isPayload
+    ? typeof payloadOrModel.effort === 'string'
+      ? payloadOrModel.effort
+      : payloadOrModel.effort?.level
+    : null;
+
+  if (!modelObj || typeof modelObj !== 'object') {
+    return { model: 'agy', effort: normalizeEffort(topEffort) };
+  }
+
+  let name = String(modelObj.display_name || modelObj.id || 'agy').trim();
+  if (!name) name = 'agy';
+
+  let parsedEffort = null;
+  const parenMatch = name.match(EFFORT_PAREN_RE);
+  if (parenMatch) {
+    parsedEffort = normalizeEffort(parenMatch[1]);
+    name = name.replace(EFFORT_PAREN_RE, '').trim();
+  }
 
   // Drop redundant "Gemini " prefix (and optional version digit like "Gemini 4 ")
   name = name.replace(/^Gemini\s+(?:\d+(?:\.\d+)?\s+)?/i, '');
   name = name.replace(/^Orchestrator\b/i, 'Orch');
+  if (!name) name = 'agy';
 
-  // Compact effort suffix inside parentheses: (High) -> (H), (Medium) -> (M), (XHigh) -> (XH)
-  name = name.replace(/\((Extra|XHigh|High|Medium|Low|Max|None)\)/i, (_, lvl) => {
-    const map = {
-      none: '0',
-      low: 'L',
-      medium: 'M',
-      high: 'H',
-      xhigh: 'XH',
-      extra: 'XH',
-      max: 'Max',
-    };
-    return `(${map[lvl.toLowerCase()] || lvl})`;
-  });
-
-  // If effort is separate and not already in name, append it
-  if (model.effort && !/\([^)]+\)$/.test(name)) {
-    const map = {
-      none: '0',
-      low: 'L',
-      medium: 'M',
-      high: 'H',
-      xhigh: 'XH',
-      extra: 'XH',
-      max: 'Max',
-    };
-    const tag = map[String(model.effort).toLowerCase()];
-    if (tag) name = `${name} (${tag})`;
+  let idEffort = null;
+  if (typeof modelObj.id === 'string') {
+    const idMatch = modelObj.id.trim().match(EFFORT_ID_SUFFIX_RE);
+    if (idMatch) idEffort = normalizeEffort(idMatch[1]);
   }
 
+  const effort = normalizeEffort(modelObj.effort) || normalizeEffort(topEffort) || parsedEffort || idEffort;
+
+  return { model: name, effort };
+}
+
+/**
+ * Shorten model display name for compact status bar presentation (without effort suffix).
+ * Examples:
+ *  - "Gemini Neon (High)" -> "Neon"
+ *  - "Gemini 4 Hydrogen (Medium)" -> "Hydrogen"
+ *  - "Claude Opus 5.5" -> "Claude Opus 5.5"
+ *  - "Orchestrator (Neon)" -> "Orch (Neon)"
+ */
+export function formatModelName(model, compact = false) {
+  const { model: name } = extractModelAndEffort(model);
   if (compact && name.length > 14) {
     return `${name.slice(0, 13)}…`;
   }
   return name;
+}
+
+export function formatEffort(effort, compact = false) {
+  const normalized = normalizeEffort(effort);
+  if (!normalized) return null;
+  if (compact) {
+    return EFFORT_COMPACT[normalized] || normalized;
+  }
+  return normalized;
+}
+
+function getEffortColor(effort) {
+  switch (effort) {
+    case 'xhigh':
+    case 'max':
+      return ANSI.brightCyan;
+    case 'high':
+      return ANSI.cyan;
+    case 'medium':
+      return ANSI.white;
+    default:
+      return ANSI.dim;
+  }
+}
+
+function normalizeModeName(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase().replace(/[\s_]+/g, '-');
+  if (lower === 'accept-edits' || lower === 'acceptedits') return 'accept-edits';
+  if (lower === 'auto') return 'auto';
+  if (lower === 'plan') return 'plan';
+  if (lower === 'default' || lower === 'normal' || lower === 'request-review') return 'default';
+  return trimmed;
+}
+
+/**
+ * Extract active execution mode from statusLine payload.
+ * Checks `cycle_mode` (agy's Shift+Tab mode field) as well as fallback mode keys.
+ */
+export function extractMode(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+
+  const candidates = [
+    payload.cycle_mode,
+    payload.mode,
+    payload.agent_mode,
+    payload.agentMode,
+    payload.execution_mode,
+    payload.permission_mode,
+  ];
+
+  for (const raw of candidates) {
+    const val =
+      typeof raw === 'string'
+        ? raw
+        : raw && typeof raw === 'object'
+          ? raw.id || raw.name || raw.mode
+          : null;
+    const normalized = normalizeModeName(val);
+    if (normalized) return normalized;
+  }
+
+  // agy omits cycle_mode (or sends "") when in default mode during an active session
+  if (
+    'cycle_mode' in payload ||
+    'mode' in payload ||
+    'agent_mode' in payload ||
+    payload.model ||
+    payload.context_window ||
+    payload.session_id ||
+    payload.conversation_id
+  ) {
+    return 'default';
+  }
+
+  return null;
+}
+
+export function formatMode(mode, compact = false) {
+  const normalized = normalizeModeName(mode);
+  if (!normalized) return null;
+  if (!compact) return normalized;
+  if (normalized === 'accept-edits') return 'edits';
+  if (normalized === 'default') return 'def';
+  return normalized;
+}
+
+function getModeColor(mode) {
+  switch (mode) {
+    case 'auto':
+      return ANSI.brightGreen;
+    case 'accept-edits':
+      return ANSI.brightYellow;
+    case 'plan':
+      return ANSI.brightMagenta;
+    case 'default':
+      return ANSI.dim;
+    default:
+      return ANSI.brightCyan;
+  }
 }
 
 /**
@@ -163,74 +316,89 @@ function formatPaceTag(metrics, style, compact) {
   return '';
 }
 
-/**
- * Render the 1-line status bar string from a statusLine payload and optional fallback quota map.
- */
-export function renderStatusLine(payload, options = {}) {
-  const {
-    config = {},
-    fallbackQuota = null,
-    nowMs = Date.now(),
-    widthOverride = null,
-  } = options;
+function resolveTargetWidth(payload, widthOverride, config) {
+  if (typeof widthOverride === 'number' && Number.isFinite(widthOverride) && widthOverride > 0) {
+    return Math.floor(widthOverride);
+  }
+  const margin = Number.isInteger(config.rightMargin) && config.rightMargin >= 0 ? config.rightMargin : 2;
+  if (
+    typeof payload?.terminal_width === 'number' &&
+    Number.isFinite(payload.terminal_width) &&
+    payload.terminal_width > 0
+  ) {
+    return Math.max(1, Math.floor(payload.terminal_width) - margin);
+  }
+  const envCols = Number.parseInt(process.env.COLUMNS || '', 10);
+  if (Number.isFinite(envCols) && envCols > 0) {
+    return Math.max(1, envCols - margin);
+  }
+  if (typeof process.stdout.columns === 'number' && process.stdout.columns > 0) {
+    return Math.max(1, process.stdout.columns - margin);
+  }
+  return 100;
+}
 
-  const noColor = Boolean(config.noColor);
-  const mode = config.mode === 'remaining' ? 'remaining' : 'used';
-  const showTokens = config.showTokens !== false;
-  const showPace = config.showPace !== false;
-  const ctxBarWidth = Number.isInteger(config.contextBarWidth) ? config.contextBarWidth : 8;
-  const quotaBarWidth = Number.isInteger(config.quotaBarWidth) ? config.quotaBarWidth : 10;
+function buildLeftSegment({ model, effort, mode, showMode, compact, style, sep }) {
+  const parts = [];
+  const modelText = compact && model.length > 14 ? `${model.slice(0, 13)}…` : model;
+  parts.push(style(ANSI.bold + ANSI.white, modelText));
 
-  const width =
-    widthOverride ??
-    (typeof payload?.terminal_width === 'number' && payload.terminal_width > 0
-      ? payload.terminal_width
-      : process.stdout.columns || 100);
+  if (effort) {
+    const effortText = formatEffort(effort, compact);
+    if (effortText) {
+      parts.push(style(getEffortColor(effort), effortText));
+    }
+  }
 
-  const narrow = width < 72;
-  const medium = width >= 72 && width < 96;
-  const style = createStyler(noColor);
-  const sep = style(ANSI.gray, ' │ ');
+  if (showMode && mode) {
+    const modeText = formatMode(mode, compact);
+    if (modeText) {
+      parts.push(style(getModeColor(mode), modeText));
+    }
+  }
 
-  // 1. Model segment
-  const modelText = formatModelName(payload?.model, narrow);
-  const modelSegment = style(ANSI.bold + ANSI.white, modelText);
+  return parts.join(sep);
+}
 
-  // 2. Context segment
-  const ctx = extractContextMetrics(payload);
+function buildRightSegment({
+  ctx,
+  metrics,
+  quotaMode,
+  showTokens,
+  showPace,
+  showBars,
+  compactPace,
+  ctxBarWidth,
+  quotaBarWidth,
+  style,
+  sep,
+}) {
+  // Context segment
   const ctxColor = getContextColor(ctx.usedPercent);
   const ctxPct = style(ctxColor, `${ctx.usedPercent}%`);
   const tokenStr =
-    !narrow && !medium && showTokens && ctx.usedTokens
+    showBars && showTokens && ctx.usedTokens
       ? ` ${style(ANSI.dim, `(${formatTokens(ctx.usedTokens)})`)}`
       : '';
   const ctxLabel = style(ANSI.dim, 'ctx');
-  const ctxSegment = narrow
-    ? `${ctxLabel} ${ctxPct}`
-    : `${ctxLabel} ${renderBar(ctx.usedPercent / 100, ctxBarWidth, ctxColor, style)} ${ctxPct}${tokenStr}`;
+  const ctxSegment = showBars
+    ? `${ctxLabel} ${renderBar(ctx.usedPercent / 100, ctxBarWidth, ctxColor, style)} ${ctxPct}${tokenStr}`
+    : `${ctxLabel} ${ctxPct}`;
 
-  // 3. 5h Quota segment
-  const stdinQuota = normalizeQuotaMap(payload);
-  let selection = selectFiveHourBucket(stdinQuota, payload?.model);
-  if (!selection && fallbackQuota) {
-    selection = selectFiveHourBucket(normalizeQuotaMap(fallbackQuota), payload?.model);
-  }
-
+  // 5h Quota segment
   let quotaSegment;
-  if (!selection) {
+  if (!metrics) {
     quotaSegment = `${style(ANSI.dim, '5h')} ${style(ANSI.gray, '--')}`;
   } else {
-    const metrics = computeFiveHourMetrics(selection, nowMs);
     const qColor = getQuotaColor(metrics);
     const labelPrefix = metrics.isThirdParty ? '3p 5h' : '5h';
-    const displayPct = mode === 'remaining' ? metrics.remainingPercent : metrics.usedPercent;
-    const pctSuffix = mode === 'remaining' ? '% left' : '%';
-    const barFraction = mode === 'remaining' ? metrics.remainingFraction : metrics.usedFraction;
-    // Pace pip aligns naturally in 'used' mode (elapsed time vs used quota)
-    const pacePip = mode === 'used' && showPace ? metrics.elapsedFraction : null;
+    const displayPct = quotaMode === 'remaining' ? metrics.remainingPercent : metrics.usedPercent;
+    const pctSuffix = quotaMode === 'remaining' ? '% left' : '%';
+    const barFraction = quotaMode === 'remaining' ? metrics.remainingFraction : metrics.usedFraction;
+    const pacePip = quotaMode === 'used' && showPace ? metrics.elapsedFraction : null;
 
     const parts = [style(ANSI.dim, labelPrefix)];
-    if (!narrow) {
+    if (showBars) {
       parts.push(renderBar(barFraction, quotaBarWidth, qColor, style, pacePip));
     }
     parts.push(style(qColor + (metrics.usedPercent >= 80 ? ANSI.bold : ''), `${displayPct}${pctSuffix}`));
@@ -241,7 +409,7 @@ export function renderStatusLine(payload, options = {}) {
     }
 
     if (showPace) {
-      const paceTag = formatPaceTag(metrics, style, narrow || medium);
+      const paceTag = formatPaceTag(metrics, style, compactPace);
       if (paceTag) {
         parts.push(paceTag);
       }
@@ -250,5 +418,92 @@ export function renderStatusLine(payload, options = {}) {
     quotaSegment = parts.join(' ');
   }
 
-  return `${modelSegment}${sep}${ctxSegment}${sep}${quotaSegment}`;
+  return `${ctxSegment}${sep}${quotaSegment}`;
+}
+
+/**
+ * Render the 1-line status bar string from a statusLine payload and optional fallback quota map.
+ * Places model, effort, and mode on the left; context window and 5h quota on the right.
+ */
+export function renderStatusLine(payload, options = {}) {
+  const {
+    config = {},
+    fallbackQuota = null,
+    nowMs = Date.now(),
+    widthOverride = null,
+  } = options;
+
+  const noColor = Boolean(config.noColor);
+  const quotaMode = config.mode === 'remaining' ? 'remaining' : 'used';
+  const showTokens = config.showTokens !== false;
+  const showPace = config.showPace !== false;
+  const showMode = config.showMode !== false;
+  const ctxBarWidth = Number.isInteger(config.contextBarWidth) ? config.contextBarWidth : 8;
+  const quotaBarWidth = Number.isInteger(config.quotaBarWidth) ? config.quotaBarWidth : 10;
+
+  const targetWidth = resolveTargetWidth(payload, widthOverride, config);
+  const style = createStyler(noColor);
+  const sep = style(ANSI.gray, ' │ ');
+
+  const { model, effort } = extractModelAndEffort(payload);
+  const activeMode = extractMode(payload);
+  const ctx = extractContextMetrics(payload);
+
+  const stdinQuota = normalizeQuotaMap(payload);
+  let selection = selectFiveHourBucket(stdinQuota, payload?.model);
+  if (!selection && fallbackQuota) {
+    selection = selectFiveHourBucket(normalizeQuotaMap(fallbackQuota), payload?.model);
+  }
+  const metrics = selection ? computeFiveHourMetrics(selection, nowMs) : null;
+
+  // Progressive layout tiers: pick the richest layout that fits within targetWidth
+  const tiers = [
+    { compactLeft: false, showBars: true, showTokens, showPace, compactPace: false },
+    { compactLeft: false, showBars: true, showTokens: false, showPace, compactPace: true },
+    { compactLeft: true, showBars: false, showTokens: false, showPace, compactPace: true },
+    { compactLeft: true, showBars: false, showTokens: false, showPace: false, compactPace: true },
+  ];
+
+  const minGap = 2;
+  let chosen = null;
+
+  for (const tier of tiers) {
+    const left = buildLeftSegment({
+      model,
+      effort,
+      mode: activeMode,
+      showMode,
+      compact: tier.compactLeft,
+      style,
+      sep,
+    });
+    const right = buildRightSegment({
+      ctx,
+      metrics,
+      quotaMode,
+      showTokens: tier.showTokens,
+      showPace: tier.showPace,
+      showBars: tier.showBars,
+      compactPace: tier.compactPace,
+      ctxBarWidth,
+      quotaBarWidth,
+      style,
+      sep,
+    });
+
+    const leftW = visibleWidth(left);
+    const rightW = visibleWidth(right);
+    chosen = { left, right, leftW, rightW };
+
+    if (leftW + minGap + rightW <= targetWidth) {
+      const gap = targetWidth - leftW - rightW;
+      return `${left}${' '.repeat(gap)}${right}`;
+    }
+  }
+
+  // Ultra-narrow fallback: keep on one line with a compact separator
+  if (chosen.leftW + 1 + chosen.rightW <= targetWidth) {
+    return `${chosen.left} ${chosen.right}`;
+  }
+  return `${chosen.left}${sep}${chosen.right}`;
 }

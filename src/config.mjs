@@ -7,6 +7,8 @@ export const DEFAULT_CONFIG = Object.freeze({
   noColor: false,
   showTokens: true,
   showPace: true,
+  showMode: true,
+  rightMargin: 2,
   contextBarWidth: 8,
   quotaBarWidth: 10,
   fallbackUsageCmd: true,
