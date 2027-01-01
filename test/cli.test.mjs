@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const BIN = path.resolve(__dirname, '..', 'bin', 'agy-bar.mjs');
+
+test('CLI renders statusLine JSON piped on stdin and exits 0', () => {
+  const input = JSON.stringify({
+    model: { id: 'gemini-4-neon-high', display_name: 'Gemini Neon (High)', effort: 'high' },
+    context_window: { used_percentage: 14.2, current_usage: { input_tokens: 149000 } },
+    quota: {
+      'gemini-5h': { remaining_fraction: 0.84, reset_in_seconds: 5700 },
+    },
+    terminal_width: 105,
+  });
+
+  const res = spawnSync(process.execPath, [BIN, '--no-color'], {
+    input,
+    encoding: 'utf8',
+    env: { ...process.env, AGY_BAR_NO_FALLBACK: '1' },
+  });
+
+  assert.equal(res.status, 0);
+  assert.equal(res.stdout.trim(), 'Neon (H) │ ctx █░░░░░░░ 14% (149k) │ 5h ██░░░░┆░░░ 16% ↺1h35m ▼-52%');
+});
+
+test('CLI never exits non-zero on malformed or empty stdin', () => {
+  for (const input of ['', '   ', '{not json']) {
+    const res = spawnSync(process.execPath, [BIN, '--no-color'], {
+      input,
+      encoding: 'utf8',
+      env: { ...process.env, AGY_BAR_NO_FALLBACK: '1' },
+    });
+    assert.equal(res.status, 0);
+    assert.ok(res.stdout.trim().length > 0);
+  }
+});
+
+test('CLI uses cached quota fallback when stdin omits 5h bucket', () => {
+  const tmpCache = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-bar-cache-'));
+  try {
+    const cacheDir = path.join(tmpCache, 'agy-bar');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cacheDir, 'quota-cache.json'),
+      JSON.stringify({
+        fetchedAt: Date.now(),
+        quota: {
+          'gemini-5h': { remaining_fraction: 0.75, reset_in_seconds: 9000 },
+        },
+      }),
+      'utf8',
+    );
+
+    const input = JSON.stringify({
+      model: { display_name: 'Gemini Neon (High)' },
+      context_window: { used_percentage: 20 },
+      quota: { 'gemini-weekly': { remaining_fraction: 0.96 } },
+      terminal_width: 100,
+    });
+
+    const res = spawnSync(process.execPath, [BIN, '--no-color'], {
+      input,
+      encoding: 'utf8',
+      env: { ...process.env, XDG_CACHE_HOME: tmpCache },
+    });
+
+    assert.equal(res.status, 0);
+    assert.match(res.stdout.trim(), /5h ███░░┆░░░░ 25% ↺2h30m/);
+  } finally {
+    fs.rmSync(tmpCache, { recursive: true, force: true });
+  }
+});
+
+test('CLI install and uninstall preserve existing settings and create backup', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-bar-settings-'));
+  const settingsPath = path.join(tmpDir, 'settings.json');
+  try {
+    fs.writeFileSync(settingsPath, JSON.stringify({ theme: 'dark', usageIndicators: ['context'] }, null, 2));
+
+    const env = { ...process.env, AGY_SETTINGS_PATH: settingsPath };
+    execFileSync(process.execPath, [BIN, 'install', '--command', 'agy-bar', '--stack'], { env });
+
+    const installed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    assert.equal(installed.theme, 'dark');
+    assert.deepEqual(installed.usageIndicators, ['context']);
+    assert.deepEqual(installed.statusLine, {
+      type: 'command',
+      command: 'agy-bar',
+      enabled: true,
+      padding: 0,
+      stack_with_default: true,
+    });
+    assert.equal(fs.existsSync(`${settingsPath}.agy-bar.bak`), true);
+
+    execFileSync(process.execPath, [BIN, 'uninstall'], { env });
+    const uninstalled = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    assert.equal(uninstalled.theme, 'dark');
+    assert.equal('statusLine' in uninstalled, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('CLI preview --demo renders all states cleanly', () => {
+  const out = execFileSync(process.execPath, [BIN, 'preview', '--demo', '--no-color'], { encoding: 'utf8' });
+  assert.match(out, /Under pace/);
+  assert.match(out, /Burning fast/);
+  assert.match(out, /3rd-party model/);
+  assert.match(out, /Narrow terminal/);
+});

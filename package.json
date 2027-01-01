@@ -1,0 +1,23 @@
+{
+  "name": "agy-bar",
+  "version": "0.1.0",
+  "description": "Compact in-terminal Antigravity CLI (agy) status bar for 5h quota, pace, and context window usage",
+  "type": "module",
+  "bin": {
+    "agy-bar": "./bin/agy-bar.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "antigravity",
+    "agy",
+    "statusline",
+    "quota",
+    "cli"
+  ],
+  "license": "MIT"
+}
