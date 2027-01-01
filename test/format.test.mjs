@@ -189,6 +189,15 @@ test('renderStatusLine supports showPaceMarker:false and all barStyle options', 
   assert.equal(noMarker.includes('┆'), false);
   assert.match(noMarker, /5h ██⡷░░░░░░░ 26% ↺4h ▲out ~/);
 
+  // showPace: false hides text pace indicator while keeping ┃ marker inside bar
+  const noPaceText = renderStatusLine(payload, {
+    config: { noColor: true, showPace: false },
+    widthOverride: 105,
+  });
+  assert.equal(noPaceText.includes('▲'), false);
+  assert.equal(noPaceText.includes('out'), false);
+  assert.match(noPaceText, /5h ██┃░░░░░░░ 26% ↺4h\s/);
+
   // smooth style
   const smooth = renderStatusLine(payload, {
     config: { noColor: true, barStyle: 'smooth', showPaceMarker: false },

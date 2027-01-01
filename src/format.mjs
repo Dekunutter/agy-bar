@@ -453,7 +453,7 @@ function buildUsageSegment({
     const displayPct = quotaMode === 'remaining' ? metrics.remainingPercent : metrics.usedPercent;
     const pctSuffix = quotaMode === 'remaining' ? '% left' : '%';
     const barFraction = quotaMode === 'remaining' ? metrics.remainingFraction : metrics.usedFraction;
-    const pacePip = quotaMode === 'used' && showPace && showPaceMarker ? metrics.elapsedFraction : null;
+    const pacePip = quotaMode === 'used' && showPaceMarker ? metrics.elapsedFraction : null;
 
     const parts = [style(ANSI.dim, labelPrefix)];
     if (showBars) {
